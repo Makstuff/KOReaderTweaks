@@ -1,0 +1,5 @@
+.DS_Store
+Thumbs.db
+*.tmp
+dist/
+calibre-makstuff-auto-polish/*.zip
