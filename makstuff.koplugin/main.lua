@@ -5,9 +5,11 @@ Features (all toggleable from the Makstuff Settings page):
   1. Smart Image Invert (Dark Mode): per-picture luminance analysis that
      inverts primarily white/light pictures and renders primarily black/dark
      pictures as-is.
-  2. Single-Slash Page Counters: replaces " // " / double fraction slash with
+  2. Separate Light/Dark Brightness & Warmth: remembers independent brightness
+     and warmth levels for Light Mode and Dark Mode and switches automatically.
+  3. Single-Slash Page Counters: replaces " // " / double fraction slash with
      a clean single " / " in chapter and book page counters.
-  3. Reset Book Layouts (Manual Launcher Action): clears custom per-book layout
+  4. Reset Book Layouts (Manual Launcher Action): clears custom per-book layout
      settings so all books inherit your global defaults again, preserving
      reading progress, bookmarks, and highlights.
 --]]
@@ -25,6 +27,7 @@ local logger = require("logger")
 local _ = require("gettext")
 
 local Analyzer = require("makstuff_analyzer")
+local Frontlight = require("makstuff_frontlight")
 local LayoutReset = require("makstuff_layout_reset")
 local SettingsUI = require("makstuff_settings")
 
@@ -34,6 +37,7 @@ local DEFAULTS = {
     smart_image_invert_enabled = true,
     threshold = 128,      -- 0..256 (50% brightness)
     min_image_size = 48,  -- pixels
+    mode_lighting_enabled = true,
     single_slash_enabled = true,
     layout_reset_enabled = true,
 }
@@ -43,6 +47,11 @@ local config = {
     smart_image_invert_enabled = DEFAULTS.smart_image_invert_enabled,
     threshold = DEFAULTS.threshold,
     min_image_size = DEFAULTS.min_image_size,
+    mode_lighting_enabled = DEFAULTS.mode_lighting_enabled,
+    light_brightness = nil,
+    light_warmth = nil,
+    dark_brightness = nil,
+    dark_warmth = nil,
     single_slash_enabled = DEFAULTS.single_slash_enabled,
     layout_reset_enabled = DEFAULTS.layout_reset_enabled,
 }
@@ -68,6 +77,14 @@ local function readBool(key, default_val)
     return v and true or false
 end
 
+local function readOptNumber(key)
+    local v = G_reader_settings:readSetting(SETTING_PREFIX .. key)
+    if v == nil then
+        return nil
+    end
+    return tonumber(v)
+end
+
 local function loadConfig()
     if not G_reader_settings then
         return
@@ -75,6 +92,11 @@ local function loadConfig()
     config.smart_image_invert_enabled = readBool("smart_image_invert_enabled", DEFAULTS.smart_image_invert_enabled)
     config.threshold = tonumber(G_reader_settings:readSetting(SETTING_PREFIX .. "threshold")) or DEFAULTS.threshold
     config.min_image_size = tonumber(G_reader_settings:readSetting(SETTING_PREFIX .. "min_image_size")) or DEFAULTS.min_image_size
+    config.mode_lighting_enabled = readBool("mode_lighting_enabled", DEFAULTS.mode_lighting_enabled)
+    config.light_brightness = readOptNumber("light_brightness")
+    config.light_warmth = readOptNumber("light_warmth")
+    config.dark_brightness = readOptNumber("dark_brightness")
+    config.dark_warmth = readOptNumber("dark_warmth")
     config.single_slash_enabled = readBool("single_slash_enabled", DEFAULTS.single_slash_enabled)
     config.layout_reset_enabled = readBool("layout_reset_enabled", DEFAULTS.layout_reset_enabled)
 end
@@ -86,6 +108,19 @@ local function saveConfig()
     G_reader_settings:saveSetting(SETTING_PREFIX .. "smart_image_invert_enabled", config.smart_image_invert_enabled)
     G_reader_settings:saveSetting(SETTING_PREFIX .. "threshold", config.threshold)
     G_reader_settings:saveSetting(SETTING_PREFIX .. "min_image_size", config.min_image_size)
+    G_reader_settings:saveSetting(SETTING_PREFIX .. "mode_lighting_enabled", config.mode_lighting_enabled)
+    if config.light_brightness ~= nil then
+        G_reader_settings:saveSetting(SETTING_PREFIX .. "light_brightness", config.light_brightness)
+    end
+    if config.light_warmth ~= nil then
+        G_reader_settings:saveSetting(SETTING_PREFIX .. "light_warmth", config.light_warmth)
+    end
+    if config.dark_brightness ~= nil then
+        G_reader_settings:saveSetting(SETTING_PREFIX .. "dark_brightness", config.dark_brightness)
+    end
+    if config.dark_warmth ~= nil then
+        G_reader_settings:saveSetting(SETTING_PREFIX .. "dark_warmth", config.dark_warmth)
+    end
     G_reader_settings:saveSetting(SETTING_PREFIX .. "single_slash_enabled", config.single_slash_enabled)
     G_reader_settings:saveSetting(SETTING_PREFIX .. "layout_reset_enabled", config.layout_reset_enabled)
 end
@@ -223,6 +258,7 @@ local Makstuff = WidgetContainer:extend{
 
 Makstuff.config = config
 Makstuff.defaults = DEFAULTS
+Makstuff.frontlight = Frontlight
 
 function Makstuff:getPluginDir()
     return pluginDir()
@@ -250,6 +286,7 @@ end
 function Makstuff:init()
     loadConfig()
     installHooks()
+    Frontlight.installHooks(config, saveConfig)
     self:onDispatcherRegisterActions()
     if self.ui and self.ui.menu then
         self.ui.menu:registerToMainMenu(self)
