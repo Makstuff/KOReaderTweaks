@@ -12,7 +12,7 @@ local _ = require("gettext")
 
 local SettingsUI = {}
 
-local VERSION = "1.2.0"
+local VERSION = "1.2.1"
 
 local function checkbox(enabled)
     return enabled and "✓ " or "○ "

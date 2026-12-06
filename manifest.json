@@ -1,0 +1,35 @@
+﻿{
+    "schema_version":  "1",
+    "repo":  {
+                 "id":  "Makstuff",
+                 "name":  "Makstuff",
+                 "url":  "https://makstuff.github.io/KOReaderTweaks/",
+                 "icon_url":  "makstuff.koplugin/icon.svg"
+             },
+    "packages":  [
+                     {
+                         "id":  "makstuff",
+                         "name":  "My ZenOS Extensions",
+                         "version":  "1.2.1",
+                         "description":  "Lightweight Kobo \u0026 ZenOS plugin: per-picture smart dark-mode image inversion (with automatic white SVG cover sidebar trimming) and clean single-slash page counters.",
+                         "author":  "Makstuff",
+                         "category":  "utility",
+                         "platforms":  [
+                                           "koreader"
+                                       ],
+                         "dependencies":  [
+
+                                          ],
+                         "size":  "10154",
+                         "source":  "https://github.com/Makstuff/KOReaderTweaks",
+                         "source_asset":  "makstuff.koplugin.zip",
+                         "source_type":  "release",
+                         "updated_at":  "2026-12-06T03:56:05Z",
+                         "published_at":  "2026-12-06T03:56:05Z",
+                         "icon_url":  "makstuff.koplugin/icon.svg",
+                         "readme_url":  "makstuff.koplugin/README.md",
+                         "readme_hash":  "fd566eeed5b20d3721169362a2b60d15bfd61b1b48f592b5dbdc82845c0a859f",
+                         "versions_url":  "versions.json"
+                     }
+                 ]
+}
