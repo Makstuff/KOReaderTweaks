@@ -212,6 +212,29 @@ def _polish_epub_file(src_path, dst_path):
                 c.remove_item(name)
                 changed = True
 
+    # 5. Strip unwanted OPF metadata (tags, publisher, comments/description, rating)
+    #    so imported books match a clean minimal library (keeping title, author,
+    #    published date, language, series, identifiers, and cover).
+    try:
+        opf = c.opf
+        removed_meta = False
+        for xp in (
+            '//*[local-name()="subject"]',
+            '//*[local-name()="publisher"]',
+            '//*[local-name()="description"]',
+            '//*[local-name()="meta" and (@name="calibre:rating" or @property="calibre:rating")]',
+        ):
+            for el in list(c.opf_xpath(xp)):
+                parent = el.getparent()
+                if parent is not None:
+                    parent.remove(el)
+                    removed_meta = True
+        if removed_meta:
+            c.dirty(c.opf_name)
+            changed = True
+    except Exception:
+        pass
+
     if changed:
         c.commit(dst_path)
     return changed
@@ -220,13 +243,14 @@ def _polish_epub_file(src_path, dst_path):
 class MakstuffEpubAutoPolish(FileTypePlugin):
     name = "Makstuff EPUB Auto-Polish"
     description = (
-        "Automatically polishes imported EPUBs for KOReader/Kobo: fixes stretched "
-        "SVG aspect ratios, removes unused CSS and orphaned images, resets .titlepage "
-        "text-indent, and vertically centers single-image/text title pages."
+        "Automatically polishes imported EPUBs for KOReader/Kobo: strips tags, "
+        "publisher, comments, and ratings; fixes stretched SVG aspect ratios; "
+        "removes unused CSS and orphaned images; resets .titlepage text-indent; "
+        "and vertically centers single-image/text title pages."
     )
     supported_platforms = ["windows", "osx", "linux"]
     author = "Mak"
-    version = (1, 0, 0)
+    version = (1, 1, 0)
     minimum_calibre_version = (5, 0, 0)
 
     file_types = {"epub"}
