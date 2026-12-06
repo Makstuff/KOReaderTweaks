@@ -229,6 +229,31 @@ def _polish_epub_file(src_path, dst_path):
                 if parent is not None:
                     parent.remove(el)
                     removed_meta = True
+
+        # Strip all dc:identifier elements except ISBN, Google, and the EPUB's required unique-identifier
+        unique_id_attr = opf.get("unique-identifier") if opf is not None else None
+        for el in list(c.opf_xpath('//*[local-name()="identifier"]')):
+            el_id = el.get("id")
+            if unique_id_attr and el_id == unique_id_attr:
+                continue
+            scheme = ""
+            for ak, av in el.attrib.items():
+                if ak.endswith("scheme"):
+                    scheme = (av or "").strip().lower()
+                    break
+            val = (el.text or "").strip().lower()
+            keep = (
+                scheme in ("isbn", "google")
+                or val.startswith("urn:isbn:")
+                or val.startswith("isbn:")
+                or val.startswith("google:")
+            )
+            if not keep:
+                parent = el.getparent()
+                if parent is not None:
+                    parent.remove(el)
+                    removed_meta = True
+
         if removed_meta:
             c.dirty(c.opf_name)
             changed = True
@@ -244,13 +269,14 @@ class MakstuffEpubAutoPolish(FileTypePlugin):
     name = "Makstuff EPUB Auto-Polish"
     description = (
         "Automatically polishes imported EPUBs for KOReader/Kobo: strips tags, "
-        "publisher, comments, and ratings; fixes stretched SVG aspect ratios; "
-        "removes unused CSS and orphaned images; resets .titlepage text-indent; "
-        "and vertically centers single-image/text title pages."
+        "publisher, comments, ratings, and extra identifiers (keeping only ISBN "
+        "& Google); fixes stretched SVG aspect ratios; removes unused CSS and "
+        "orphaned images; resets .titlepage text-indent; and vertically centers "
+        "single-image/text title pages."
     )
     supported_platforms = ["windows", "osx", "linux"]
     author = "Mak"
-    version = (1, 1, 0)
+    version = (1, 1, 1)
     minimum_calibre_version = (5, 0, 0)
 
     file_types = {"epub"}

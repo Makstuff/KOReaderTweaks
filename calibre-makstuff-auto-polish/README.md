@@ -2,7 +2,7 @@
 
 A Calibre `FileTypePlugin` (`on_import = True`) that automatically cleans and optimizes every `.epub` you import into Calibre for KOReader / Kobo:
 
-1. **Strips noisy OPF metadata** (`tags` / `dc:subject`, `publisher`, `comments` / `dc:description`, and `rating`) while keeping title, author, published date, language, series, identifiers, and cover.
+1. **Strips noisy OPF metadata** (`tags` / `dc:subject`, `publisher`, `comments` / `dc:description`, `rating`, and extra identifiers — keeping only `ISBN`, `Google`, and the EPUB's required unique ID) while keeping title, author, published date, language, series, and cover.
 2. **Fixes stretched SVGs** (`preserveAspectRatio="none"` → `"xMidYMid meet"`).
 3. **Removes unused CSS rules** using Calibre's built-in polish engine.
 4. **Resets `.titlepage` `text-indent`** to `0` so title pages stay centered.
