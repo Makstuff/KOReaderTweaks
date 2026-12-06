@@ -4,7 +4,7 @@
   <img src="makstuff.koplugin/icon.svg" alt="Makstuff Cat Logo" width="84" />
 </p>
 
-Lightweight companion plugin (**Makstuff**) for **KOReader** and **ZenOS** on Kobo (and other KOReader devices), plus a companion Calibre auto-polish plugin.
+Lightweight plugin (**Makstuff**) for **KOReader** and **ZenOS** on Kobo (and other KOReader devices), along with a separate Calibre EPUB import-processing plugin.
 
 ## Features (`makstuff.koplugin`)
 
@@ -31,6 +31,6 @@ Every feature can be toggled independently from **Makstuff Settings** (accessibl
    - **Kobo:** `/mnt/onboard/.adds/koreader/plugins/makstuff.koplugin`
 4. Safely eject and restart KOReader / ZenOS.
 
-## Companion Calibre Plugin
+## Calibre EPUB Import Processing
 
-This repository also includes [`calibre-makstuff-auto-polish/`](calibre-makstuff-auto-polish/), a Calibre `FileTypePlugin` that automatically cleans imported EPUBs (fixes `preserveAspectRatio="none"`, removes unused CSS and orphaned images, resets `.titlepage` indent, and vertically centers title pages).
+This repository also contains a separate Calibre `FileTypePlugin` under [`calibre-makstuff-auto-polish/`](calibre-makstuff-auto-polish/) that automatically processes newly imported EPUBs (strips tags, publisher, comments, and ratings; fixes `preserveAspectRatio="none"`; removes unused CSS and orphaned images; resets `.titlepage` indent; and vertically centers title pages).
