@@ -12,18 +12,10 @@ local _ = require("gettext")
 
 local SettingsUI = {}
 
-local VERSION = "1.1.0"
+local VERSION = "1.2.0"
 
 local function checkbox(enabled)
     return enabled and "✓ " or "○ "
-end
-
-local function formatBrightness(val)
-    local n = tonumber(val) or 0
-    if n <= 0 then
-        return _("Off (0)")
-    end
-    return tostring(n)
 end
 
 function SettingsUI.showAbout(plugin_dir)
@@ -38,7 +30,7 @@ function SettingsUI.showAbout(plugin_dir)
     end
 
     UIManager:show(InfoMessage:new{
-        text = string.format(_("Makstuff v%s\n\nAll-in-one Kobo & ZenOS toolkit:\n• Smart Image Invert: per-picture dark mode inversion based on picture brightness.\n• Separate Light/Dark Lighting: stores independent brightness & warmth for Light and Dark mode and switches automatically.\n• Single-Slash Pages: replaces \" // \" with \" / \" in page counters.\n• Reset Book Layouts: one-tap launcher action to clear custom book layout settings and re-inherit your global defaults."), VERSION),
+        text = string.format(_("Makstuff v%s\n\nLightweight Kobo & ZenOS companion plugin:\n• Smart Image Invert: per-picture dark mode inversion based on brightness, with automatic white SVG cover sidebar trimming.\n• Single-Slash Pages: replaces \" // \" with \" / \" in page counters."), VERSION),
         image = icon_bb,
         image_width = icon_bb and size or nil,
         image_height = icon_bb and size or nil,
@@ -49,20 +41,10 @@ end
 function SettingsUI.show(plugin)
     local config = plugin.config
     local defaults = plugin.defaults
-    local fl = plugin.frontlight
     local menu
-
-    if fl then
-        fl.ensureInitialized(config, function() plugin:saveConfig() end)
-    end
 
     local function buildItems()
         local pct = math.floor((config.threshold / 256) * 100 + 0.5)
-        local has_fl = fl and fl.hasFrontlight() or false
-        local has_warmth = fl and fl.hasWarmth() or false
-        local max_b = (fl and fl.getMaxBrightness()) or 100
-        local fl_active = config.mode_lighting_enabled and has_fl
-
         return {
             {
                 text = checkbox(config.smart_image_invert_enabled) .. _("Smart Image Invert (Dark Mode)"),
@@ -121,118 +103,6 @@ function SettingsUI.show(plugin)
                 end,
             },
             {
-                text = checkbox(config.mode_lighting_enabled) .. _("Separate Light/Dark Brightness & Warmth"),
-                mandatory = config.mode_lighting_enabled and _("On") or _("Off"),
-                dim = not has_fl,
-                callback = function()
-                    config.mode_lighting_enabled = not config.mode_lighting_enabled
-                    plugin:saveConfig()
-                    if config.mode_lighting_enabled and fl then
-                        fl.ensureInitialized(config, function() plugin:saveConfig() end)
-                        fl.applyMode(Screen.night_mode and true or false, config)
-                    end
-                    menu:switchItemTable(nil, buildItems(), menu.page)
-                end,
-            },
-            {
-                text = "    " .. _("Light mode: Brightness"),
-                mandatory = formatBrightness(config.light_brightness),
-                dim = not fl_active,
-                callback = function()
-                    UIManager:show(SpinWidget:new{
-                        value = tonumber(config.light_brightness) or 0,
-                        value_min = 0,
-                        value_max = max_b,
-                        value_step = 1,
-                        value_hold_step = 5,
-                        title_text = _("Light mode brightness"),
-                        info_text = _("Saved brightness for Light Mode (0 turns the frontlight off).\nAlso updates automatically whenever you adjust brightness while in Light Mode."),
-                        callback = function(spin)
-                            config.light_brightness = spin.value
-                            plugin:saveConfig()
-                            if config.mode_lighting_enabled and not Screen.night_mode and fl then
-                                fl.applyMode(false, config)
-                            end
-                            menu:switchItemTable(nil, buildItems(), menu.page)
-                        end,
-                    })
-                end,
-            },
-            {
-                text = "    " .. _("Light mode: Warmth"),
-                mandatory = string.format("%d%%", tonumber(config.light_warmth) or 0),
-                dim = not (fl_active and has_warmth),
-                callback = function()
-                    if not has_warmth then return end
-                    UIManager:show(SpinWidget:new{
-                        value = tonumber(config.light_warmth) or 0,
-                        value_min = 0,
-                        value_max = 100,
-                        value_step = 1,
-                        value_hold_step = 5,
-                        title_text = _("Light mode warmth (%)"),
-                        info_text = _("Saved warmth for Light Mode (0% = cool, 100% = max warm).\nAlso updates automatically whenever you adjust warmth while in Light Mode."),
-                        callback = function(spin)
-                            config.light_warmth = spin.value
-                            plugin:saveConfig()
-                            if config.mode_lighting_enabled and not Screen.night_mode and fl then
-                                fl.applyMode(false, config)
-                            end
-                            menu:switchItemTable(nil, buildItems(), menu.page)
-                        end,
-                    })
-                end,
-            },
-            {
-                text = "    " .. _("Dark mode: Brightness"),
-                mandatory = formatBrightness(config.dark_brightness),
-                dim = not fl_active,
-                callback = function()
-                    UIManager:show(SpinWidget:new{
-                        value = tonumber(config.dark_brightness) or 0,
-                        value_min = 0,
-                        value_max = max_b,
-                        value_step = 1,
-                        value_hold_step = 5,
-                        title_text = _("Dark mode brightness"),
-                        info_text = _("Saved brightness for Dark Mode (0 turns the frontlight off).\nAlso updates automatically whenever you adjust brightness while in Dark Mode."),
-                        callback = function(spin)
-                            config.dark_brightness = spin.value
-                            plugin:saveConfig()
-                            if config.mode_lighting_enabled and Screen.night_mode and fl then
-                                fl.applyMode(true, config)
-                            end
-                            menu:switchItemTable(nil, buildItems(), menu.page)
-                        end,
-                    })
-                end,
-            },
-            {
-                text = "    " .. _("Dark mode: Warmth"),
-                mandatory = string.format("%d%%", tonumber(config.dark_warmth) or 0),
-                dim = not (fl_active and has_warmth),
-                callback = function()
-                    if not has_warmth then return end
-                    UIManager:show(SpinWidget:new{
-                        value = tonumber(config.dark_warmth) or 0,
-                        value_min = 0,
-                        value_max = 100,
-                        value_step = 1,
-                        value_hold_step = 5,
-                        title_text = _("Dark mode warmth (%)"),
-                        info_text = _("Saved warmth for Dark Mode (0% = cool, 100% = max warm).\nAlso updates automatically whenever you adjust warmth while in Dark Mode."),
-                        callback = function(spin)
-                            config.dark_warmth = spin.value
-                            plugin:saveConfig()
-                            if config.mode_lighting_enabled and Screen.night_mode and fl then
-                                fl.applyMode(true, config)
-                            end
-                            menu:switchItemTable(nil, buildItems(), menu.page)
-                        end,
-                    })
-                end,
-            },
-            {
                 text = checkbox(config.single_slash_enabled) .. _("Single-Slash Page Counters"),
                 mandatory = config.single_slash_enabled and _("On") or _("Off"),
                 callback = function()
@@ -240,22 +110,6 @@ function SettingsUI.show(plugin)
                     plugin:saveConfig()
                     plugin:refreshView()
                     menu:switchItemTable(nil, buildItems(), menu.page)
-                end,
-            },
-            {
-                text = checkbox(config.layout_reset_enabled) .. _("Reset Book Layouts (Launcher Action)"),
-                mandatory = config.layout_reset_enabled and _("Enabled") or _("Disabled"),
-                callback = function()
-                    config.layout_reset_enabled = not config.layout_reset_enabled
-                    plugin:saveConfig()
-                    menu:switchItemTable(nil, buildItems(), menu.page)
-                end,
-            },
-            {
-                text = "    " .. _("Reset all custom book layouts now…"),
-                dim = not config.layout_reset_enabled,
-                callback = function()
-                    plugin:promptResetBookLayouts()
                 end,
             },
             {

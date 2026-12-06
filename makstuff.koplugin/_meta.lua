@@ -6,8 +6,8 @@ local plugin_dir = source:match("^(.*)/_meta%.lua$")
 return {
     name = "makstuff",
     fullname = _("Makstuff"),
-    version = "1.1.0",
+    version = "1.2.0",
     author = "Mak",
     icon = plugin_dir and (plugin_dir .. "/icon.svg") or nil,
-    description = _([[All-in-one Kobo & ZenOS quality-of-life toolkit: per-picture smart image inversion in dark mode, separate Light/Dark brightness & warmth profiles, clean single-slash page counters (" / "), and a one-tap launcher action to reset all custom book layout settings — all toggleable from a unified Settings page.]]),
+    description = _([[Lightweight Kobo & ZenOS companion plugin: per-picture smart image inversion in dark mode (with automatic white SVG sidebar trimming) and clean single-slash page counters (" / ") — toggleable from a unified Settings page.]]),
 }

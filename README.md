@@ -4,7 +4,7 @@
   <img src="makstuff.koplugin/icon.svg" alt="Makstuff Cat Logo" width="84" />
 </p>
 
-All-in-one quality-of-life plugin (**Makstuff**) for **KOReader** and **ZenOS** on Kobo (and other KOReader devices), plus a companion Calibre auto-polish plugin.
+Lightweight companion plugin (**Makstuff**) for **KOReader** and **ZenOS** on Kobo (and other KOReader devices), plus a companion Calibre auto-polish plugin.
 
 ## Features (`makstuff.koplugin`)
 
@@ -18,16 +18,10 @@ Every feature can be toggled independently from **Makstuff Settings** (accessibl
    - Safeguards ultra-thin horizontal divider rules and small inline icons/math (`Min image size`, configurable) so they never disappear in dark mode.
    - Zero overhead on text-only pages and in light mode.
 
-2. **Separate Light/Dark Brightness & Warmth**
-   - Stores independent frontlight brightness and warmth settings for **Light Mode** and **Dark Mode**.
-   - Automatically remembers brightness/warmth slider tweaks per mode and swaps between your Light and Dark profiles whenever you toggle Night Mode.
-
-3. **Single-Slash Page Counters**
+2. **Single-Slash Page Counters**
    - Replaces double slashes (`" // "` and Unicode double fraction slash `" ⁄⁄ "`) with a clean single `" / "` in chapter and book page counters.
 
-4. **Reset Book Layouts (Manual Launcher Action)**
-   - One-tap launcher action (**Makstuff: Reset Book Layouts**) that removes custom per-book layout overrides (`copt_*`, `kopt_*`, `style_tweaks`, `font_face`, `font_family_fonts`) across your library so every book inherits your global defaults again.
-   - Preserves reading progress, bookmarks, highlights, and reading statistics.
+*(As of v1.2.0, per-mode brightness/warmth and layout default syncing were removed to avoid overlapping with ZenOS v4.4+'s built-in Light/Dark mode lighting and global defaults.)*
 
 ## Installation
 

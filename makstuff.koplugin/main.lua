@@ -1,24 +1,18 @@
 --[[--
-Makstuff — All-in-one KOReader / ZenOS plugin.
+Makstuff — Lightweight KOReader / ZenOS companion plugin.
 
-Features (all toggleable from the Makstuff Settings page):
+Features (toggleable from the Makstuff Settings page):
   1. Smart Image Invert (Dark Mode): per-picture luminance analysis that
-     inverts primarily white/light pictures and renders primarily black/dark
-     pictures as-is.
-  2. Separate Light/Dark Brightness & Warmth: remembers independent brightness
-     and warmth levels for Light Mode and Dark Mode and switches automatically.
-  3. Single-Slash Page Counters: replaces " // " / double fraction slash with
+     inverts primarily white/light pictures, renders primarily black/dark
+     pictures as-is, trims pure-white outer SVG cover sidebars, and safeguards
+     thin divider rules & small inline icons.
+  2. Single-Slash Page Counters: replaces " // " / double fraction slash with
      a clean single " / " in chapter and book page counters.
-  4. Reset Book Layouts (Manual Launcher Action): clears custom per-book layout
-     settings so all books inherit your global defaults again, preserving
-     reading progress, bookmarks, and highlights.
 --]]
 
 local Blitbuffer = require("ffi/blitbuffer")
-local ConfirmBox = require("ui/widget/confirmbox")
 local CreDocument = require("document/credocument")
 local Dispatcher = require("dispatcher")
-local InfoMessage = require("ui/widget/infomessage")
 local ReaderFooter = require("apps/reader/modules/readerfooter")
 local Screen = require("device").screen
 local UIManager = require("ui/uimanager")
@@ -27,8 +21,6 @@ local logger = require("logger")
 local _ = require("gettext")
 
 local Analyzer = require("makstuff_analyzer")
-local Frontlight = require("makstuff_frontlight")
-local LayoutReset = require("makstuff_layout_reset")
 local SettingsUI = require("makstuff_settings")
 
 local SETTING_PREFIX = "makstuff_"
@@ -37,9 +29,7 @@ local DEFAULTS = {
     smart_image_invert_enabled = true,
     threshold = 128,      -- 0..256 (50% brightness)
     min_image_size = 48,  -- pixels
-    mode_lighting_enabled = true,
     single_slash_enabled = true,
-    layout_reset_enabled = true,
 }
 
 -- Shared runtime config referenced by class-level hooks.
@@ -47,13 +37,7 @@ local config = {
     smart_image_invert_enabled = DEFAULTS.smart_image_invert_enabled,
     threshold = DEFAULTS.threshold,
     min_image_size = DEFAULTS.min_image_size,
-    mode_lighting_enabled = DEFAULTS.mode_lighting_enabled,
-    light_brightness = nil,
-    light_warmth = nil,
-    dark_brightness = nil,
-    dark_warmth = nil,
     single_slash_enabled = DEFAULTS.single_slash_enabled,
-    layout_reset_enabled = DEFAULTS.layout_reset_enabled,
 }
 
 local function pluginDir()
@@ -77,14 +61,6 @@ local function readBool(key, default_val)
     return v and true or false
 end
 
-local function readOptNumber(key)
-    local v = G_reader_settings:readSetting(SETTING_PREFIX .. key)
-    if v == nil then
-        return nil
-    end
-    return tonumber(v)
-end
-
 local function loadConfig()
     if not G_reader_settings then
         return
@@ -92,13 +68,7 @@ local function loadConfig()
     config.smart_image_invert_enabled = readBool("smart_image_invert_enabled", DEFAULTS.smart_image_invert_enabled)
     config.threshold = tonumber(G_reader_settings:readSetting(SETTING_PREFIX .. "threshold")) or DEFAULTS.threshold
     config.min_image_size = tonumber(G_reader_settings:readSetting(SETTING_PREFIX .. "min_image_size")) or DEFAULTS.min_image_size
-    config.mode_lighting_enabled = readBool("mode_lighting_enabled", DEFAULTS.mode_lighting_enabled)
-    config.light_brightness = readOptNumber("light_brightness")
-    config.light_warmth = readOptNumber("light_warmth")
-    config.dark_brightness = readOptNumber("dark_brightness")
-    config.dark_warmth = readOptNumber("dark_warmth")
     config.single_slash_enabled = readBool("single_slash_enabled", DEFAULTS.single_slash_enabled)
-    config.layout_reset_enabled = readBool("layout_reset_enabled", DEFAULTS.layout_reset_enabled)
 end
 
 local function saveConfig()
@@ -108,21 +78,7 @@ local function saveConfig()
     G_reader_settings:saveSetting(SETTING_PREFIX .. "smart_image_invert_enabled", config.smart_image_invert_enabled)
     G_reader_settings:saveSetting(SETTING_PREFIX .. "threshold", config.threshold)
     G_reader_settings:saveSetting(SETTING_PREFIX .. "min_image_size", config.min_image_size)
-    G_reader_settings:saveSetting(SETTING_PREFIX .. "mode_lighting_enabled", config.mode_lighting_enabled)
-    if config.light_brightness ~= nil then
-        G_reader_settings:saveSetting(SETTING_PREFIX .. "light_brightness", config.light_brightness)
-    end
-    if config.light_warmth ~= nil then
-        G_reader_settings:saveSetting(SETTING_PREFIX .. "light_warmth", config.light_warmth)
-    end
-    if config.dark_brightness ~= nil then
-        G_reader_settings:saveSetting(SETTING_PREFIX .. "dark_brightness", config.dark_brightness)
-    end
-    if config.dark_warmth ~= nil then
-        G_reader_settings:saveSetting(SETTING_PREFIX .. "dark_warmth", config.dark_warmth)
-    end
     G_reader_settings:saveSetting(SETTING_PREFIX .. "single_slash_enabled", config.single_slash_enabled)
-    G_reader_settings:saveSetting(SETTING_PREFIX .. "layout_reset_enabled", config.layout_reset_enabled)
 end
 
 -- Install class-level hooks once per KOReader session.
@@ -258,7 +214,6 @@ local Makstuff = WidgetContainer:extend{
 
 Makstuff.config = config
 Makstuff.defaults = DEFAULTS
-Makstuff.frontlight = Frontlight
 
 function Makstuff:getPluginDir()
     return pluginDir()
@@ -269,12 +224,6 @@ function Makstuff:saveConfig()
 end
 
 function Makstuff:onDispatcherRegisterActions()
-    Dispatcher:registerAction("makstuff_reset_book_layouts", {
-        category = "none",
-        event = "MakstuffResetBookLayouts",
-        title = _("Makstuff: Reset Book Layouts"),
-        general = true,
-    })
     Dispatcher:registerAction("makstuff_settings", {
         category = "none",
         event = "MakstuffOpenSettings",
@@ -286,7 +235,6 @@ end
 function Makstuff:init()
     loadConfig()
     installHooks()
-    Frontlight.installHooks(config, saveConfig)
     self:onDispatcherRegisterActions()
     if self.ui and self.ui.menu then
         self.ui.menu:registerToMainMenu(self)
@@ -300,54 +248,6 @@ function Makstuff:refreshView()
         end
         UIManager:setDirty(self.view, "full")
     end
-end
-
-function Makstuff:promptResetBookLayouts()
-    if not config.layout_reset_enabled then
-        UIManager:show(InfoMessage:new{
-            text = _("Reset Book Layouts is disabled in Makstuff Settings."),
-            timeout = 3,
-        })
-        return true
-    end
-
-    UIManager:show(ConfirmBox:new{
-        text = _("Remove all custom book layout settings (fonts, margins, spacing, style tweaks) so every book inherits your global defaults?\n\nReading progress, bookmarks, and highlights will be kept."),
-        ok_text = _("Reset layouts"),
-        cancel_text = _("Cancel"),
-        ok_callback = function()
-            local ok, stats_or_err = pcall(LayoutReset.resetAllBooks)
-            if not ok then
-                logger.err("Makstuff LayoutReset failed:", stats_or_err)
-                UIManager:show(InfoMessage:new{
-                    text = _("Failed to reset book layouts:\n") .. tostring(stats_or_err),
-                })
-                return
-            end
-            local stats = stats_or_err
-            local msg
-            if stats.modified == 0 and not stats.current_book_reset then
-                msg = string.format(_("Checked %d book(s). No custom layout overrides found."), stats.scanned)
-            else
-                msg = string.format(
-                    _("Reset custom layout settings for %d of %d book(s) (%d setting(s) cleared)."),
-                    stats.modified, stats.scanned, stats.keys_removed
-                )
-                if stats.current_book_reset then
-                    msg = msg .. "\n\n" .. _("Reopen the current book to apply your global defaults.")
-                end
-            end
-            UIManager:show(InfoMessage:new{
-                text = msg,
-                timeout = 5,
-            })
-        end,
-    })
-    return true
-end
-
-function Makstuff:onMakstuffResetBookLayouts()
-    return self:promptResetBookLayouts()
 end
 
 function Makstuff:onMakstuffOpenSettings()
