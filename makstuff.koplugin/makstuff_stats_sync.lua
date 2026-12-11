@@ -272,6 +272,33 @@ local function performCloudSync(ui, server, sync_cb)
     return sync_ok, err_reason
 end
 
+local function formatFailureReason(reason)
+    if reason == "no_wifi" then
+        return _("no Wi-Fi")
+    elseif reason == "auth" then
+        return _("cloud auth error")
+    elseif reason == "no_provider" then
+        return _("cloud provider unavailable")
+    elseif reason == "no_server" then
+        return _("no cloud server configured")
+    elseif reason == "merge" then
+        return _("database merge error")
+    elseif reason == "exception" then
+        return _("unexpected error")
+    elseif type(reason) == "string" then
+        local dl = reason:match("^download:(.+)$")
+        if dl then
+            return string.format(_("download error (%s)"), dl)
+        end
+        local ul = reason:match("^upload:(.+)$")
+        if ul then
+            return string.format(_("upload error (%s)"), ul)
+        end
+        return reason
+    end
+    return _("unknown error")
+end
+
 local function finishSync(config, save_fn, is_manual, success, reason, on_complete_cb)
     clearPendingTimers()
     state.in_progress = false
@@ -298,20 +325,11 @@ local function finishSync(config, save_fn, is_manual, success, reason, on_comple
         showToast(_("Stats synced to cloud."), 2)
     else
         logger.warn("Makstuff StatsSync: sync failed:", reason)
-        if reason == "no_wifi" then
-            if is_manual then
-                showToast(_("Stats sync failed: no Wi-Fi."), 3)
-            else
-                showToast(_("Stats sync failed (no Wi-Fi) — will retry tomorrow."), 3)
-            end
-        elseif reason == "no_server" then
-            showToast(_("Stats sync: no cloud sync server configured."), 3)
+        local detail = formatFailureReason(reason)
+        if is_manual then
+            showToast(string.format(_("Stats sync failed: %s."), detail), 4)
         else
-            if is_manual then
-                showToast(_("Stats sync failed."), 3)
-            else
-                showToast(_("Stats sync failed — will retry tomorrow."), 3)
-            end
+            showToast(string.format(_("Stats sync failed (%s) — will retry tomorrow."), detail), 4)
         end
     end
 
@@ -366,17 +384,11 @@ function StatsSync.runSync(ui, config, save_fn, is_manual, on_complete_cb)
     pcall(NetworkMgr.queryNetworkState, NetworkMgr)
     local wifi_was_on = NetworkMgr:isWifiOn()
     if NetworkMgr:isConnected() then
-        if is_manual then
-            showToast(_("Syncing stats…"), 2)
-        end
         runTransfer()
         return true
     end
 
     state.turned_on_by_us = not wifi_was_on
-    if is_manual then
-        showToast(_("Connecting Wi-Fi to sync stats…"), 2)
-    end
 
     -- Turn on Wi-Fi silently (interactive = false suppresses Wi-Fi dialogs).
     pcall(NetworkMgr.turnOnWifi, NetworkMgr, nil, false)
