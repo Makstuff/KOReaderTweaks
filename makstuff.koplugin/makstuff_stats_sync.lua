@@ -13,7 +13,8 @@ local _ = require("gettext")
 
 local StatsSync = {}
 
-local SETTLE_DELAY_SEC = 2.5
+-- 5s lets MTK Kobo Bluetooth finish its ~3-4s wake/Wi-Fi init cycle first.
+local SETTLE_DELAY_SEC = 5
 local WIFI_POLL_INTERVAL_SEC = 0.5
 local WIFI_TIMEOUT_SEC = 25
 local MAX_412_RETRIES = 3
@@ -70,8 +71,19 @@ local function resolveSyncServer(ui)
     return nil
 end
 
+local function isCallable(v)
+    if type(v) == "function" then
+        return true
+    end
+    if type(v) == "table" then
+        local mt = getmetatable(v)
+        return mt ~= nil and type(mt.__call) == "function"
+    end
+    return false
+end
+
 local function resolveSyncCallback(ui)
-    if ui and ui.statistics and type(ui.statistics.onSync) == "function" then
+    if ui and ui.statistics and isCallable(ui.statistics.onSync) then
         return ui.statistics.onSync
     end
     return nil
@@ -180,6 +192,29 @@ local function performCloudSync(ui, server, sync_cb)
         server_copy[k] = v
     end
 
+    -- KOReader's Cloud:sync sometimes persists an expired 4-hour Dropbox access token
+    -- (password="sl....", username=true) into statistics.sync_server. If so, recover
+    -- the permanent refresh token from cloudstorage.lua (ui.cloudstorage.servers).
+    if server_copy.type == "dropbox"
+        and server_copy.address and server_copy.address ~= ""
+        and (server_copy.username or (type(server_copy.password) == "string" and server_copy.password:sub(1, 3) == "sl."))
+        and type(cloud.servers) == "table"
+    then
+        for _, cs in ipairs(cloud.servers) do
+            if cs.type == "dropbox"
+                and (cs.address == server_copy.address or cs.name == server_copy.name)
+                and type(cs.password) == "string"
+                and cs.password ~= ""
+                and cs.password:sub(1, 3) ~= "sl."
+            then
+                server_copy.password = cs.password
+                server_copy.username = nil
+                logger.info("Makstuff StatsSync: using Dropbox refresh token from cloudstorage.lua")
+                break
+            end
+        end
+    end
+
     local prev_base = provider.base
     provider.base = server_copy
 
@@ -259,6 +294,7 @@ local function finishSync(config, save_fn, is_manual, success, reason, on_comple
     restoreWifiIfNeeded()
 
     if success then
+        logger.info("Makstuff StatsSync: sync succeeded")
         showToast(_("Stats synced to cloud."), 2)
     else
         logger.warn("Makstuff StatsSync: sync failed:", reason)
@@ -295,18 +331,21 @@ function StatsSync.runSync(ui, config, save_fn, is_manual, on_complete_cb)
     local server = resolveSyncServer(ui)
     local sync_cb = resolveSyncCallback(ui)
     if not server or not server.type then
+        logger.info("Makstuff StatsSync: skipped (no sync server configured)")
         if is_manual then
             showToast(_("Stats sync: configure Cloud Sync in Reading Statistics first."), 3)
         end
         return false
     end
     if not sync_cb then
+        logger.warn("Makstuff StatsSync: skipped (statistics.onSync unavailable)")
         if is_manual then
             showToast(_("Stats sync: Statistics plugin is unavailable."), 3)
         end
         return false
     end
 
+    logger.info("Makstuff StatsSync: starting sync (manual=", is_manual and true or false, ")")
     clearPendingTimers()
     state.in_progress = true
     state.turned_on_by_us = false
@@ -373,10 +412,9 @@ function StatsSync.scheduleIfDue(ui, config, save_fn)
     if not StatsSync.isDue(config) then
         return false
     end
-    if not resolveSyncServer(ui) or not resolveSyncCallback(ui) then
-        return false
-    end
 
+    -- Defer server/callback resolution until after SETTLE_DELAY_SEC so plugins
+    -- loaded alphabetically after makstuff (e.g. statistics) are initialized.
     local function trigger()
         state.pending_trigger = nil
         if StatsSync.isDue(config) then
@@ -384,6 +422,7 @@ function StatsSync.scheduleIfDue(ui, config, save_fn)
         end
     end
 
+    logger.info("Makstuff StatsSync: due, scheduling auto-sync in", SETTLE_DELAY_SEC, "s")
     state.pending_trigger = trigger
     UIManager:scheduleIn(SETTLE_DELAY_SEC, trigger)
     return true
