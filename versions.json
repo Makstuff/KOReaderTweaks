@@ -1,6 +1,18 @@
 ﻿{
     "releases":  [
                      {
+                         "tag_name":  "v1.3.0",
+                         "name":  "v1.3.0",
+                         "assets":  [
+                                        {
+                                            "name":  "makstuff.koplugin.zip",
+                                            "url":  "https://github.com/Makstuff/KOReaderTweaks/releases/download/v1.3.0/makstuff.koplugin.zip",
+                                            "size":  14495,
+                                            "digest":  "sha256:9a8644397485e16cfd0666d19714d454040957feb71969e0bd836a395623b692"
+                                        }
+                                    ]
+                     },
+                     {
                          "tag_name":  "v1.2.1",
                          "name":  "v1.2.1",
                          "assets":  [

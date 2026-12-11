@@ -16,6 +16,12 @@ All features can be toggled independently from **Makstuff Settings** (accessible
 2. **Single-Slash Page Counters**
    - Replaces double slashes (`" // "` and Unicode double fraction slash `" ⁄⁄ "`) with a clean single `" / "` in chapter and book page counters.
 
+3. **Auto-Sync Reading Stats**
+   - Automatically syncs KOReader reading statistics (`statistics.sqlite3`) to your configured Cloud Storage server (e.g. Dropbox) every *X* days (1 to unlimited).
+   - Triggers only on wake from sleep or cold boot, silently enabling Wi-Fi, syncing, and turning Wi-Fi back off afterward.
+   - Shows a brief notification on success or failure, retrying the next day if Wi-Fi is unavailable.
+   - Shows **Last sync** and **Next sync** dates in settings and provides a manual **Sync stats now** trigger.
+
 *(Note: Separate Light/Dark brightness & warmth and global default book layout syncing were removed in v1.2.0 because ZenOS v4.4+ now provides both natively.)*
 
 ## Installation on Kobo (KOReader / ZenOS)

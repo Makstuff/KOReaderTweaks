@@ -1,0 +1,392 @@
+--[[--
+Automatic & manual reading statistics sync to Cloud Storage (Dropbox, etc.)
+with silent Wi-Fi management and next-day retry on failure.
+--]]
+
+local DataStorage = require("datastorage")
+local NetworkMgr = require("ui/network/manager")
+local Notification = require("ui/widget/notification")
+local UIManager = require("ui/uimanager")
+local ffiUtil = require("ffi/util")
+local logger = require("logger")
+local _ = require("gettext")
+
+local StatsSync = {}
+
+local SETTLE_DELAY_SEC = 2.5
+local WIFI_POLL_INTERVAL_SEC = 0.5
+local WIFI_TIMEOUT_SEC = 25
+local MAX_412_RETRIES = 3
+
+-- Runtime state (shared across the session so only one sync runs at a time).
+local state = {
+    in_progress = false,
+    pending_trigger = nil,
+    poll_fn = nil,
+    turned_on_by_us = false,
+}
+
+local function todayStr(now)
+    return os.date("%Y-%m-%d", now or os.time())
+end
+
+local function startOfDay(ts)
+    local t = os.date("*t", ts)
+    return os.time({
+        year = t.year,
+        month = t.month,
+        day = t.day,
+        hour = 0,
+        min = 0,
+        sec = 0,
+    })
+end
+
+local function getIntervalDays(config)
+    local days = math.floor(tonumber(config.stats_sync_interval_days) or 7)
+    if days < 1 then
+        days = 1
+    end
+    return days
+end
+
+local function showToast(text, timeout)
+    UIManager:show(Notification:new{
+        text = text,
+        timeout = timeout or 3,
+    })
+end
+
+local function resolveSyncServer(ui)
+    if G_reader_settings then
+        local stats_settings = G_reader_settings:readSetting("statistics")
+        if type(stats_settings) == "table" and type(stats_settings.sync_server) == "table" then
+            return stats_settings.sync_server
+        end
+    end
+    if ui and ui.statistics and ui.statistics.settings and type(ui.statistics.settings.sync_server) == "table" then
+        return ui.statistics.settings.sync_server
+    end
+    return nil
+end
+
+local function resolveSyncCallback(ui)
+    if ui and ui.statistics and type(ui.statistics.onSync) == "function" then
+        return ui.statistics.onSync
+    end
+    return nil
+end
+
+function StatsSync.isDue(config, now)
+    if not config or not config.stats_sync_enabled then
+        return false
+    end
+    now = now or os.time()
+    local today = todayStr(now)
+    if config.stats_sync_last_attempt_date == today then
+        return false
+    end
+
+    local last_success = tonumber(config.stats_sync_last_success) or 0
+    if last_success <= 0 then
+        return true
+    end
+
+    local interval = getIntervalDays(config)
+    local days_since = math.floor((startOfDay(now) - startOfDay(last_success)) / 86400 + 0.5)
+    return days_since >= interval
+end
+
+function StatsSync.formatLastSync(config)
+    local last_success = config and tonumber(config.stats_sync_last_success) or 0
+    if last_success <= 0 then
+        return _("Never")
+    end
+    return os.date("%Y-%m-%d %H:%M", last_success)
+end
+
+function StatsSync.formatNextSync(config)
+    if not config or not config.stats_sync_enabled then
+        return _("Disabled")
+    end
+    local now = os.time()
+    local today = todayStr(now)
+    local today_ts = startOfDay(now)
+    local interval = getIntervalDays(config)
+    local last_success = tonumber(config.stats_sync_last_success) or 0
+
+    if last_success <= 0 then
+        if config.stats_sync_last_attempt_date == today then
+            return os.date("%Y-%m-%d", today_ts + 86400) .. " (" .. _("retry") .. ")"
+        end
+        return _("On next wake")
+    end
+
+    local due_ts = startOfDay(last_success) + interval * 86400
+    if due_ts <= today_ts then
+        if config.stats_sync_last_attempt_date == today then
+            return os.date("%Y-%m-%d", today_ts + 86400) .. " (" .. _("retry") .. ")"
+        end
+        return _("On next wake")
+    end
+    return os.date("%Y-%m-%d", due_ts)
+end
+
+function StatsSync.isBusy()
+    return state.in_progress
+end
+
+local function clearPendingTimers()
+    if state.pending_trigger then
+        UIManager:unschedule(state.pending_trigger)
+        state.pending_trigger = nil
+    end
+    if state.poll_fn then
+        UIManager:unschedule(state.poll_fn)
+        state.poll_fn = nil
+    end
+end
+
+local function restoreWifiIfNeeded()
+    if state.turned_on_by_us then
+        state.turned_on_by_us = false
+        pcall(NetworkMgr.turnOffWifi, NetworkMgr)
+    end
+end
+
+function StatsSync.cancelPending()
+    clearPendingTimers()
+    if state.in_progress then
+        state.in_progress = false
+        restoreWifiIfNeeded()
+    end
+end
+
+local function performCloudSync(ui, server, sync_cb)
+    local cloud = ui and ui.cloudstorage
+    local provider = cloud and cloud.providers and server and server.type and cloud.providers[server.type]
+    if not provider then
+        return false, "no_provider"
+    end
+
+    local db_path = DataStorage:getSettingsDir() .. "/statistics.sqlite3"
+    local file_name = ffiUtil.basename(db_path)
+    local income_file_path = db_path .. ".temp"
+    local cached_file_path = db_path .. ".sync"
+
+    -- Work on a shallow copy so we never mutate the stored refresh token in-place.
+    local server_copy = {}
+    for k, v in pairs(server) do
+        server_copy[k] = v
+    end
+
+    local prev_base = provider.base
+    provider.base = server_copy
+
+    local ok_run, sync_ok, err_reason = pcall(function()
+        if type(provider.genAccessToken) == "function" then
+            if not provider.genAccessToken() then
+                return false, "auth"
+            end
+        end
+
+        local remote_base = server_copy.url or ""
+        local remote_file = remote_base .. "/" .. file_name
+        local etag
+        local code_response = 412
+        local attempts = 0
+
+        while code_response == 412 and attempts < MAX_412_RETRIES do
+            attempts = attempts + 1
+            os.remove(income_file_path)
+            code_response, etag = provider.downloadFile(remote_file, income_file_path)
+            if code_response ~= 200 and code_response ~= 404
+                and not (server_copy.type == "dropbox" and code_response == 409)
+                and not (server_copy.type == "ftp" and code_response == 550)
+            then
+                os.remove(income_file_path)
+                return false, "download:" .. tostring(code_response)
+            end
+
+            local ok_cb, cb_ret = pcall(sync_cb, db_path, cached_file_path, income_file_path)
+            if not ok_cb or not cb_ret then
+                os.remove(income_file_path)
+                logger.err("Makstuff StatsSync: merge callback failed:", cb_ret)
+                return false, "merge"
+            end
+
+            code_response = provider.uploadFile(remote_base, db_path, etag, true) or 412
+        end
+
+        os.remove(income_file_path)
+        if type(code_response) == "number" and code_response >= 200 and code_response < 300 then
+            os.remove(cached_file_path)
+            ffiUtil.copyFile(db_path, cached_file_path)
+            return true, nil
+        end
+        return false, "upload:" .. tostring(code_response)
+    end)
+
+    provider.base = prev_base
+
+    if not ok_run then
+        os.remove(income_file_path)
+        logger.err("Makstuff StatsSync: unexpected error:", sync_ok)
+        return false, "exception"
+    end
+    return sync_ok, err_reason
+end
+
+local function finishSync(config, save_fn, is_manual, success, reason, on_complete_cb)
+    clearPendingTimers()
+    state.in_progress = false
+
+    local now = os.time()
+    local today = todayStr(now)
+    if success then
+        config.stats_sync_last_success = now
+        config.stats_sync_last_attempt_date = today
+    elseif not is_manual then
+        config.stats_sync_last_attempt_date = today
+    end
+    if type(save_fn) == "function" then
+        pcall(save_fn)
+    end
+    if G_reader_settings and type(G_reader_settings.flush) == "function" then
+        pcall(G_reader_settings.flush, G_reader_settings)
+    end
+
+    restoreWifiIfNeeded()
+
+    if success then
+        showToast(_("Stats synced to cloud."), 2)
+    else
+        logger.warn("Makstuff StatsSync: sync failed:", reason)
+        if reason == "no_wifi" then
+            if is_manual then
+                showToast(_("Stats sync failed: no Wi-Fi."), 3)
+            else
+                showToast(_("Stats sync failed (no Wi-Fi) — will retry tomorrow."), 3)
+            end
+        elseif reason == "no_server" then
+            showToast(_("Stats sync: no cloud sync server configured."), 3)
+        else
+            if is_manual then
+                showToast(_("Stats sync failed."), 3)
+            else
+                showToast(_("Stats sync failed — will retry tomorrow."), 3)
+            end
+        end
+    end
+
+    if type(on_complete_cb) == "function" then
+        pcall(on_complete_cb, success, reason)
+    end
+end
+
+function StatsSync.runSync(ui, config, save_fn, is_manual, on_complete_cb)
+    if state.in_progress then
+        if is_manual then
+            showToast(_("Stats sync already in progress…"), 2)
+        end
+        return false
+    end
+
+    local server = resolveSyncServer(ui)
+    local sync_cb = resolveSyncCallback(ui)
+    if not server or not server.type then
+        if is_manual then
+            showToast(_("Stats sync: configure Cloud Sync in Reading Statistics first."), 3)
+        end
+        return false
+    end
+    if not sync_cb then
+        if is_manual then
+            showToast(_("Stats sync: Statistics plugin is unavailable."), 3)
+        end
+        return false
+    end
+
+    clearPendingTimers()
+    state.in_progress = true
+    state.turned_on_by_us = false
+
+    local function runTransfer()
+        if not state.in_progress then
+            return
+        end
+        UIManager:nextTick(function()
+            if not state.in_progress then
+                return
+            end
+            local ok, reason = performCloudSync(ui, server, sync_cb)
+            finishSync(config, save_fn, is_manual, ok, reason, on_complete_cb)
+        end)
+    end
+
+    pcall(NetworkMgr.queryNetworkState, NetworkMgr)
+    local wifi_was_on = NetworkMgr:isWifiOn()
+    if NetworkMgr:isConnected() then
+        if is_manual then
+            showToast(_("Syncing stats…"), 2)
+        end
+        runTransfer()
+        return true
+    end
+
+    state.turned_on_by_us = not wifi_was_on
+    if is_manual then
+        showToast(_("Connecting Wi-Fi to sync stats…"), 2)
+    end
+
+    -- Turn on Wi-Fi silently (interactive = false suppresses Wi-Fi dialogs).
+    pcall(NetworkMgr.turnOnWifi, NetworkMgr, nil, false)
+
+    local deadline = os.time() + WIFI_TIMEOUT_SEC
+    local function pollWifi()
+        state.poll_fn = nil
+        if not state.in_progress then
+            return
+        end
+        pcall(NetworkMgr.queryNetworkState, NetworkMgr)
+        if NetworkMgr:isConnected() then
+            runTransfer()
+            return
+        end
+        if os.time() >= deadline then
+            finishSync(config, save_fn, is_manual, false, "no_wifi", on_complete_cb)
+            return
+        end
+        state.poll_fn = pollWifi
+        UIManager:scheduleIn(WIFI_POLL_INTERVAL_SEC, pollWifi)
+    end
+
+    state.poll_fn = pollWifi
+    UIManager:scheduleIn(WIFI_POLL_INTERVAL_SEC, pollWifi)
+    return true
+end
+
+function StatsSync.scheduleIfDue(ui, config, save_fn)
+    if state.in_progress or state.pending_trigger then
+        return false
+    end
+    if not StatsSync.isDue(config) then
+        return false
+    end
+    if not resolveSyncServer(ui) or not resolveSyncCallback(ui) then
+        return false
+    end
+
+    local function trigger()
+        state.pending_trigger = nil
+        if StatsSync.isDue(config) then
+            StatsSync.runSync(ui, config, save_fn, false)
+        end
+    end
+
+    state.pending_trigger = trigger
+    UIManager:scheduleIn(SETTLE_DELAY_SEC, trigger)
+    return true
+end
+
+return StatsSync

@@ -8,6 +8,9 @@ Features (toggleable from the Makstuff Settings page):
      thin divider rules & small inline icons.
   2. Single-Slash Page Counters: replaces " // " / double fraction slash with
      a clean single " / " in chapter and book page counters.
+  3. Auto-Sync Reading Stats: periodically turns on Wi-Fi silently on wake or
+     boot, syncs statistics.sqlite3 to Cloud Storage (Dropbox), and turns Wi-Fi
+     back off, retrying the next day on failure.
 --]]
 
 local Blitbuffer = require("ffi/blitbuffer")
@@ -22,6 +25,7 @@ local _ = require("gettext")
 
 local Analyzer = require("makstuff_analyzer")
 local SettingsUI = require("makstuff_settings")
+local StatsSync = require("makstuff_stats_sync")
 
 local SETTING_PREFIX = "makstuff_"
 
@@ -30,6 +34,10 @@ local DEFAULTS = {
     threshold = 128,      -- 0..256 (50% brightness)
     min_image_size = 48,  -- pixels
     single_slash_enabled = true,
+    stats_sync_enabled = true,
+    stats_sync_interval_days = 7,
+    stats_sync_last_success = 0,
+    stats_sync_last_attempt_date = "",
 }
 
 -- Shared runtime config referenced by class-level hooks.
@@ -38,6 +46,10 @@ local config = {
     threshold = DEFAULTS.threshold,
     min_image_size = DEFAULTS.min_image_size,
     single_slash_enabled = DEFAULTS.single_slash_enabled,
+    stats_sync_enabled = DEFAULTS.stats_sync_enabled,
+    stats_sync_interval_days = DEFAULTS.stats_sync_interval_days,
+    stats_sync_last_success = DEFAULTS.stats_sync_last_success,
+    stats_sync_last_attempt_date = DEFAULTS.stats_sync_last_attempt_date,
 }
 
 local function pluginDir()
@@ -69,6 +81,12 @@ local function loadConfig()
     config.threshold = tonumber(G_reader_settings:readSetting(SETTING_PREFIX .. "threshold")) or DEFAULTS.threshold
     config.min_image_size = tonumber(G_reader_settings:readSetting(SETTING_PREFIX .. "min_image_size")) or DEFAULTS.min_image_size
     config.single_slash_enabled = readBool("single_slash_enabled", DEFAULTS.single_slash_enabled)
+    config.stats_sync_enabled = readBool("stats_sync_enabled", DEFAULTS.stats_sync_enabled)
+    local interval = math.floor(tonumber(G_reader_settings:readSetting(SETTING_PREFIX .. "stats_sync_interval_days")) or DEFAULTS.stats_sync_interval_days)
+    config.stats_sync_interval_days = interval >= 1 and interval or 1
+    config.stats_sync_last_success = tonumber(G_reader_settings:readSetting(SETTING_PREFIX .. "stats_sync_last_success")) or DEFAULTS.stats_sync_last_success
+    local last_attempt = G_reader_settings:readSetting(SETTING_PREFIX .. "stats_sync_last_attempt_date")
+    config.stats_sync_last_attempt_date = type(last_attempt) == "string" and last_attempt or DEFAULTS.stats_sync_last_attempt_date
 end
 
 local function saveConfig()
@@ -79,10 +97,16 @@ local function saveConfig()
     G_reader_settings:saveSetting(SETTING_PREFIX .. "threshold", config.threshold)
     G_reader_settings:saveSetting(SETTING_PREFIX .. "min_image_size", config.min_image_size)
     G_reader_settings:saveSetting(SETTING_PREFIX .. "single_slash_enabled", config.single_slash_enabled)
+    G_reader_settings:saveSetting(SETTING_PREFIX .. "stats_sync_enabled", config.stats_sync_enabled)
+    G_reader_settings:saveSetting(SETTING_PREFIX .. "stats_sync_interval_days", config.stats_sync_interval_days)
+    G_reader_settings:saveSetting(SETTING_PREFIX .. "stats_sync_last_success", config.stats_sync_last_success)
+    G_reader_settings:saveSetting(SETTING_PREFIX .. "stats_sync_last_attempt_date", config.stats_sync_last_attempt_date)
 end
 
 -- Install class-level hooks once per KOReader session.
 local hooks_installed = false
+-- Ensure cold-boot auto-sync check only triggers once per KOReader launch (not on book switches).
+local boot_sync_checked = false
 
 local function installHooks()
     if hooks_installed then
@@ -214,6 +238,7 @@ local Makstuff = WidgetContainer:extend{
 
 Makstuff.config = config
 Makstuff.defaults = DEFAULTS
+Makstuff.stats_sync = StatsSync
 
 function Makstuff:getPluginDir()
     return pluginDir()
@@ -230,6 +255,12 @@ function Makstuff:onDispatcherRegisterActions()
         title = _("Makstuff: Settings"),
         general = true,
     })
+    Dispatcher:registerAction("makstuff_sync_stats", {
+        category = "none",
+        event = "MakstuffSyncStats",
+        title = _("Makstuff: Sync Stats Now"),
+        general = true,
+    })
 end
 
 function Makstuff:init()
@@ -239,6 +270,27 @@ function Makstuff:init()
     if self.ui and self.ui.menu then
         self.ui.menu:registerToMainMenu(self)
     end
+    if not boot_sync_checked then
+        boot_sync_checked = true
+        StatsSync.scheduleIfDue(self.ui, config, saveConfig)
+    end
+end
+
+function Makstuff:onResume()
+    StatsSync.scheduleIfDue(self.ui, config, saveConfig)
+end
+
+function Makstuff:onSuspend()
+    StatsSync.cancelPending()
+end
+
+function Makstuff:syncStatsNow(on_complete_cb)
+    return StatsSync.runSync(self.ui, config, saveConfig, true, on_complete_cb)
+end
+
+function Makstuff:onMakstuffSyncStats()
+    self:syncStatsNow()
+    return true
 end
 
 function Makstuff:refreshView()
