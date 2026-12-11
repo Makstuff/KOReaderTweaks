@@ -1,12 +1,14 @@
 --[[--
 Automatic & manual reading statistics sync to Cloud Storage (Dropbox, etc.)
-with silent Wi-Fi management and next-day retry on failure.
+with non-blocking Wi-Fi management, background HTTPS transfers (zero UI freeze),
+and next-day retry on failure.
 --]]
 
 local DataStorage = require("datastorage")
 local NetworkMgr = require("ui/network/manager")
 local Notification = require("ui/widget/notification")
 local UIManager = require("ui/uimanager")
+local ffi = require("ffi")
 local ffiUtil = require("ffi/util")
 local logger = require("logger")
 local _ = require("gettext")
@@ -17,7 +19,12 @@ local StatsSync = {}
 local SETTLE_DELAY_SEC = 5
 local WIFI_POLL_INTERVAL_SEC = 0.5
 local WIFI_TIMEOUT_SEC = 25
+local SUBPROC_POLL_INTERVAL_SEC = 0.2
+local SUBPROC_TIMEOUT_SEC = 45
 local MAX_412_RETRIES = 3
+
+local TMP_DL_RESULT = "/tmp/makstuff_stats_dl.tmp"
+local TMP_UL_RESULT = "/tmp/makstuff_stats_ul.tmp"
 
 -- Runtime state (shared across the session so only one sync runs at a time).
 local state = {
@@ -25,6 +32,8 @@ local state = {
     pending_trigger = nil,
     poll_fn = nil,
     turned_on_by_us = false,
+    active_pid = nil,
+    standby_prevented = false,
 }
 
 local function todayStr(now)
@@ -159,34 +168,128 @@ local function clearPendingTimers()
     end
 end
 
+local function setStandbyPrevented(prevent)
+    if prevent and not state.standby_prevented then
+        state.standby_prevented = true
+        pcall(UIManager.preventStandby, UIManager)
+    elseif not prevent and state.standby_prevented then
+        state.standby_prevented = false
+        pcall(UIManager.allowStandby, UIManager)
+    end
+end
+
+local function killActiveSubprocess()
+    if state.active_pid then
+        local pid = state.active_pid
+        state.active_pid = nil
+        pcall(function()
+            ffi.C.kill(pid, 9)
+        end)
+        pcall(ffiUtil.isSubProcessDone, pid)
+    end
+end
+
+local function cleanupTempFiles()
+    os.remove(TMP_DL_RESULT)
+    os.remove(TMP_UL_RESULT)
+    local db_path = DataStorage:getSettingsDir() .. "/statistics.sqlite3"
+    os.remove(db_path .. ".temp")
+end
+
+local function enableWifiSilently()
+    -- Prefer ZenOS's non-blocking toggleWifiOn (interactive=false suppresses notices).
+    if NetworkMgr._zen_nonblocking_wifi and type(NetworkMgr.toggleWifiOn) == "function" then
+        pcall(NetworkMgr.toggleWifiOn, NetworkMgr, nil, false, false)
+    else
+        pcall(NetworkMgr.turnOnWifi, NetworkMgr, nil, false)
+    end
+end
+
 local function restoreWifiIfNeeded()
     if state.turned_on_by_us then
         state.turned_on_by_us = false
-        pcall(NetworkMgr.turnOffWifi, NetworkMgr)
+        if NetworkMgr._zen_nonblocking_wifi and type(NetworkMgr.toggleWifiOff) == "function" then
+            pcall(NetworkMgr.toggleWifiOff, NetworkMgr, nil, false)
+        else
+            pcall(NetworkMgr.turnOffWifi, NetworkMgr)
+        end
     end
 end
 
 function StatsSync.cancelPending()
     clearPendingTimers()
+    killActiveSubprocess()
     if state.in_progress then
         state.in_progress = false
+        cleanupTempFiles()
+        setStandbyPrevented(false)
         restoreWifiIfNeeded()
     end
 end
 
-local function performCloudSync(ui, server, sync_cb)
-    local cloud = ui and ui.cloudstorage
-    local provider = cloud and cloud.providers and server and server.type and cloud.providers[server.type]
-    if not provider then
-        return false, "no_provider"
+local function writeLines(path, lines)
+    local f = io.open(path, "w")
+    if not f then
+        return
+    end
+    for i = 1, #lines do
+        local v = lines[i]
+        if v == nil then
+            v = ""
+        else
+            v = tostring(v):gsub("[\r\n]", " ")
+        end
+        f:write(v, "\n")
+    end
+    f:close()
+end
+
+local function readLines(path)
+    local f = io.open(path, "r")
+    if not f then
+        return nil
+    end
+    local lines = {}
+    for line in f:lines() do
+        lines[#lines + 1] = line
+    end
+    f:close()
+    return lines
+end
+
+local function runInBackground(worker_fn, on_done)
+    local pid = ffiUtil.runInSubProcess(worker_fn)
+    if not pid then
+        on_done(false, "fork_failed")
+        return
+    end
+    state.active_pid = pid
+    local deadline = os.time() + SUBPROC_TIMEOUT_SEC
+
+    local function poll()
+        state.poll_fn = nil
+        if not state.in_progress or state.active_pid ~= pid then
+            return
+        end
+        if ffiUtil.isSubProcessDone(pid) then
+            state.active_pid = nil
+            on_done(true, nil)
+            return
+        end
+        if os.time() >= deadline then
+            killActiveSubprocess()
+            on_done(false, "timeout")
+            return
+        end
+        state.poll_fn = poll
+        UIManager:scheduleIn(SUBPROC_POLL_INTERVAL_SEC, poll)
     end
 
-    local db_path = DataStorage:getSettingsDir() .. "/statistics.sqlite3"
-    local file_name = ffiUtil.basename(db_path)
-    local income_file_path = db_path .. ".temp"
-    local cached_file_path = db_path .. ".sync"
+    state.poll_fn = poll
+    UIManager:scheduleIn(SUBPROC_POLL_INTERVAL_SEC, poll)
+end
 
-    -- Work on a shallow copy so we never mutate the stored refresh token in-place.
+local function buildServerCopy(cloud, server)
     local server_copy = {}
     for k, v in pairs(server) do
         server_copy[k] = v
@@ -215,61 +318,7 @@ local function performCloudSync(ui, server, sync_cb)
         end
     end
 
-    local prev_base = provider.base
-    provider.base = server_copy
-
-    local ok_run, sync_ok, err_reason = pcall(function()
-        if type(provider.genAccessToken) == "function" then
-            if not provider.genAccessToken() then
-                return false, "auth"
-            end
-        end
-
-        local remote_base = server_copy.url or ""
-        local remote_file = remote_base .. "/" .. file_name
-        local etag
-        local code_response = 412
-        local attempts = 0
-
-        while code_response == 412 and attempts < MAX_412_RETRIES do
-            attempts = attempts + 1
-            os.remove(income_file_path)
-            code_response, etag = provider.downloadFile(remote_file, income_file_path)
-            if code_response ~= 200 and code_response ~= 404
-                and not (server_copy.type == "dropbox" and code_response == 409)
-                and not (server_copy.type == "ftp" and code_response == 550)
-            then
-                os.remove(income_file_path)
-                return false, "download:" .. tostring(code_response)
-            end
-
-            local ok_cb, cb_ret = pcall(sync_cb, db_path, cached_file_path, income_file_path)
-            if not ok_cb or not cb_ret then
-                os.remove(income_file_path)
-                logger.err("Makstuff StatsSync: merge callback failed:", cb_ret)
-                return false, "merge"
-            end
-
-            code_response = provider.uploadFile(remote_base, db_path, etag, true) or 412
-        end
-
-        os.remove(income_file_path)
-        if type(code_response) == "number" and code_response >= 200 and code_response < 300 then
-            os.remove(cached_file_path)
-            ffiUtil.copyFile(db_path, cached_file_path)
-            return true, nil
-        end
-        return false, "upload:" .. tostring(code_response)
-    end)
-
-    provider.base = prev_base
-
-    if not ok_run then
-        os.remove(income_file_path)
-        logger.err("Makstuff StatsSync: unexpected error:", sync_ok)
-        return false, "exception"
-    end
-    return sync_ok, err_reason
+    return server_copy
 end
 
 local function formatFailureReason(reason)
@@ -283,6 +332,8 @@ local function formatFailureReason(reason)
         return _("no cloud server configured")
     elseif reason == "merge" then
         return _("database merge error")
+    elseif reason == "timeout" then
+        return _("network timeout")
     elseif reason == "exception" then
         return _("unexpected error")
     elseif type(reason) == "string" then
@@ -301,7 +352,9 @@ end
 
 local function finishSync(config, save_fn, is_manual, success, reason, on_complete_cb)
     clearPendingTimers()
+    killActiveSubprocess()
     state.in_progress = false
+    setStandbyPrevented(false)
 
     local now = os.time()
     local today = todayStr(now)
@@ -338,6 +391,141 @@ local function finishSync(config, save_fn, is_manual, success, reason, on_comple
     end
 end
 
+local function startAsyncCloudSync(ui, server, sync_cb, on_done)
+    local cloud = ui and ui.cloudstorage
+    local provider = cloud and cloud.providers and server and server.type and cloud.providers[server.type]
+    if not provider then
+        on_done(false, "no_provider")
+        return
+    end
+
+    local db_path = DataStorage:getSettingsDir() .. "/statistics.sqlite3"
+    local file_name = ffiUtil.basename(db_path)
+    local income_file_path = db_path .. ".temp"
+    local cached_file_path = db_path .. ".sync"
+    local server_copy = buildServerCopy(cloud, server)
+    local remote_base = server_copy.url or ""
+    local remote_file = remote_base .. "/" .. file_name
+    local attempts = 0
+
+    local function runAttempt()
+        attempts = attempts + 1
+        os.remove(income_file_path)
+        os.remove(TMP_DL_RESULT)
+        os.remove(TMP_UL_RESULT)
+
+        -- Step 1: Refresh OAuth token (if applicable) + download remote file in background.
+        runInBackground(function()
+            provider.base = server_copy
+            local ok_dl, res_lines = pcall(function()
+                if type(provider.genAccessToken) == "function" then
+                    if not provider.genAccessToken() then
+                        return { "err", "auth" }
+                    end
+                end
+                local code, etag = provider.downloadFile(remote_file, income_file_path)
+                return { "ok", tostring(code or ""), tostring(etag or ""), tostring(server_copy.password or ""), server_copy.username and "1" or "0" }
+            end)
+            if ok_dl and type(res_lines) == "table" then
+                writeLines(TMP_DL_RESULT, res_lines)
+            else
+                writeLines(TMP_DL_RESULT, { "err", "exception" })
+            end
+        end, function(done_ok, done_err)
+            if not state.in_progress then
+                return
+            end
+            if not done_ok then
+                os.remove(income_file_path)
+                os.remove(TMP_DL_RESULT)
+                on_done(false, done_err or "timeout")
+                return
+            end
+
+            local lines = readLines(TMP_DL_RESULT)
+            os.remove(TMP_DL_RESULT)
+            if not lines or lines[1] ~= "ok" then
+                os.remove(income_file_path)
+                on_done(false, (lines and lines[2] ~= "" and lines[2]) or "exception")
+                return
+            end
+
+            local code_response = tonumber(lines[2]) or lines[2]
+            local etag = lines[3] ~= "" and lines[3] or nil
+            -- Reuse the freshly generated short-lived access token for upload.
+            if lines[4] and lines[4] ~= "" then
+                server_copy.password = lines[4]
+                if lines[5] == "1" then
+                    server_copy.username = true
+                end
+            end
+
+            if code_response ~= 200 and code_response ~= 404
+                and not (server_copy.type == "dropbox" and code_response == 409)
+                and not (server_copy.type == "ftp" and code_response == 550)
+            then
+                os.remove(income_file_path)
+                on_done(false, "download:" .. tostring(code_response))
+                return
+            end
+
+            -- Step 2: Run local 3-way SQLite merge on the main thread (~20 ms).
+            local ok_cb, cb_ret = pcall(sync_cb, db_path, cached_file_path, income_file_path)
+            os.remove(income_file_path)
+            if not ok_cb or not cb_ret then
+                logger.err("Makstuff StatsSync: merge callback failed:", cb_ret)
+                on_done(false, "merge")
+                return
+            end
+
+            -- Step 3: Upload merged statistics.sqlite3 in background.
+            runInBackground(function()
+                provider.base = server_copy
+                local ok_ul, code = pcall(function()
+                    return provider.uploadFile(remote_base, db_path, etag, true)
+                end)
+                if ok_ul then
+                    writeLines(TMP_UL_RESULT, { "ok", tostring(code or "") })
+                else
+                    writeLines(TMP_UL_RESULT, { "err", "exception" })
+                end
+            end, function(ul_ok, ul_err)
+                if not state.in_progress then
+                    return
+                end
+                if not ul_ok then
+                    os.remove(TMP_UL_RESULT)
+                    on_done(false, ul_err or "timeout")
+                    return
+                end
+
+                local ul_lines = readLines(TMP_UL_RESULT)
+                os.remove(TMP_UL_RESULT)
+                if not ul_lines or ul_lines[1] ~= "ok" then
+                    on_done(false, (ul_lines and ul_lines[2] ~= "" and ul_lines[2]) or "exception")
+                    return
+                end
+
+                local ul_code = tonumber(ul_lines[2]) or ul_lines[2] or 412
+                if ul_code == 412 and attempts < MAX_412_RETRIES then
+                    runAttempt()
+                    return
+                end
+
+                if type(ul_code) == "number" and ul_code >= 200 and ul_code < 300 then
+                    os.remove(cached_file_path)
+                    ffiUtil.copyFile(db_path, cached_file_path)
+                    on_done(true, nil)
+                else
+                    on_done(false, "upload:" .. tostring(ul_code))
+                end
+            end)
+        end)
+    end
+
+    runAttempt()
+end
+
 function StatsSync.runSync(ui, config, save_fn, is_manual, on_complete_cb)
     if state.in_progress then
         if is_manual then
@@ -367,6 +555,7 @@ function StatsSync.runSync(ui, config, save_fn, is_manual, on_complete_cb)
     clearPendingTimers()
     state.in_progress = true
     state.turned_on_by_us = false
+    setStandbyPrevented(true)
 
     local function runTransfer()
         if not state.in_progress then
@@ -376,8 +565,9 @@ function StatsSync.runSync(ui, config, save_fn, is_manual, on_complete_cb)
             if not state.in_progress then
                 return
             end
-            local ok, reason = performCloudSync(ui, server, sync_cb)
-            finishSync(config, save_fn, is_manual, ok, reason, on_complete_cb)
+            startAsyncCloudSync(ui, server, sync_cb, function(ok, reason)
+                finishSync(config, save_fn, is_manual, ok, reason, on_complete_cb)
+            end)
         end)
     end
 
@@ -389,9 +579,7 @@ function StatsSync.runSync(ui, config, save_fn, is_manual, on_complete_cb)
     end
 
     state.turned_on_by_us = not wifi_was_on
-
-    -- Turn on Wi-Fi silently (interactive = false suppresses Wi-Fi dialogs).
-    pcall(NetworkMgr.turnOnWifi, NetworkMgr, nil, false)
+    enableWifiSilently()
 
     local deadline = os.time() + WIFI_TIMEOUT_SEC
     local function pollWifi()

@@ -10,7 +10,7 @@
                      {
                          "id":  "makstuff",
                          "name":  "My ZenOS Extensions",
-                         "version":  "1.3.2",
+                         "version":  "1.3.3",
                          "description":  "Lightweight Kobo \u0026 ZenOS plugin: per-picture smart dark-mode image inversion, clean single-slash page counters, and automatic scheduled reading-stats cloud sync.",
                          "author":  "Makstuff",
                          "category":  "utility",
@@ -20,12 +20,12 @@
                          "dependencies":  [
 
                                           ],
-                         "size":  "15197",
+                         "size":  "16427",
                          "source":  "https://github.com/Makstuff/KOReaderTweaks",
                          "source_asset":  "makstuff.koplugin.zip",
                          "source_type":  "release",
-                         "updated_at":  "2026-12-11T22:31:48Z",
-                         "published_at":  "2026-12-11T22:31:48Z",
+                         "updated_at":  "2026-12-11T22:48:12Z",
+                         "published_at":  "2026-12-11T22:48:12Z",
                          "icon_url":  "makstuff.koplugin/icon.svg",
                          "readme_url":  "makstuff.koplugin/README.md",
                          "readme_hash":  "88c8004f2848a873799a61a73da9a4083a90fa8cc1a15c867c6983f820d9d643",
